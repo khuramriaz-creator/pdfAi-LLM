@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>pdfAi LLM</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <style>
+        :root { --bg: #ffffff; --text: #111827; --sidebar: #f9fafb; --border: #e5e7eb; }
+        .dark { --bg: #0f172a; --text: #f8fafc; --sidebar: #1e293b; --border: #334155; }
+        body { background-color: var(--bg); color: var(--text); }
+        .sidebar { width: 280px; min-width: 200px; }
+        #pdfViewer canvas { width: 100%; height: auto; border-radius: 8px; }
+        .theme-btn { transition: all 0.3s ease; border: 2px solid var(--border); }
+        .chat-bubble { white-space: pre-wrap; word-wrap: break-word; }
+    </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden transition-colors duration-200">
+
+    <header class="h-16 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between px-6 bg-sidebar">
+        <h1 class="text-xl font-bold tracking-tight">pdfAi LLM</h1>
+        <div class="flex items-center gap-6">
+            <div class="flex items-center gap-3">
+                <div id="statusDot" class="w-3 h-3 rounded-full bg-red-500 shadow-sm transition-colors duration-300" title="Disconnected"></div>
+                <input id="apiKey" type="password" placeholder="Enter Gemini API Key..." class="bg-transparent border-b border-gray-400 outline-none text-sm w-48 focus:border-blue-500 transition-colors">
+            </div>
+            <button onclick="toggleTheme()" class="theme-btn w-12 h-12 flex items-center justify-center rounded-2xl bg-white dark:bg-gray-800">
+                <div id="themeIcon">
+                    <svg id="sun-icon" class="w-6 h-6 text-yellow-500" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2v2m0 16v2m10-10h-2M4 12H2m15.364-6.364l-1.414 1.414M7.05 16.95l-1.414 1.414m12.728 0l-1.414-1.414M7.05 7.05L5.636 5.636M12 7a5 5 0 100 10 5 5 0 000-10z"/></svg>
+                    <svg id="moon-icon" class="w-6 h-6 text-orange-400 hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+                </div>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 flex overflow-hidden">
+        <aside class="sidebar bg-sidebar p-4 border-r border-gray-200 dark:border-gray-700 flex flex-col">
+            <button onclick="document.getElementById('pdfUpload').click()" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl text-sm font-bold shadow-lg transition-all">Upload PDFs</button>
+            <input type="file" id="pdfUpload" accept="application/pdf" class="hidden" multiple onchange="handleMultipleUpload(event)">
+            <div id="fileList" class="mt-6 flex-1 overflow-y-auto space-y-2"></div>
+        </aside>
+
+        <section class="flex-1 bg-gray-50 dark:bg-gray-950 overflow-y-auto flex flex-col items-center p-6">
+            <div id="pdfViewer" class="w-full max-w-4xl shadow-2xl bg-white dark:bg-gray-800 p-6 rounded-2xl border border-gray-200 dark:border-gray-700">
+                <p class="text-center text-gray-400 py-20">Select a PDF to begin reading.</p>
+            </div>
+            <div class="mt-6 flex gap-3">
+                <button onclick="changePage(-1)" class="px-5 py-2 bg-white dark:bg-gray-800 border rounded-xl font-bold shadow-sm hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">← Prev</button>
+                <span id="pageIndicator" class="flex items-center px-4 font-mono text-sm">Page 0 / 0</span>
+                <button onclick="changePage(1)" class="px-5 py-2 bg-white dark:bg-gray-800 border rounded-xl font-bold shadow-sm hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">Next →</button>
+            </div>
+        </section>
+
+        <aside class="sidebar bg-sidebar p-4 border-l border-gray-200 dark:border-gray-700 flex flex-col">
+            <div id="chatHistory" class="flex-1 overflow-y-auto space-y-4 pr-2 text-sm scroll-smooth"></div>
+            <div class="mt-4 pt-4 border-t dark:border-gray-700 flex flex-col">
+                <textarea id="userInput" class="w-full p-3 border rounded-xl dark:bg-gray-900 resize-none h-24 mb-2 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-shadow" placeholder="Ask questions about your PDF... (Enter to send, Shift+Enter for new line)"></textarea>
+                <button id="askBtn" onclick="sendMessage()" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-bold transition-all disabled:opacity-70 disabled:cursor-wait">Ask AI</button>
+            </div>
+        </aside>
+    </main>
+
+    <script>
+        const elements = {
+            sunIcon: document.getElementById('sun-icon'),
+            moonIcon: document.getElementById('moon-icon'),
+            fileList: document.getElementById('fileList'),
+            pdfViewer: document.getElementById('pdfViewer'),
+            pageIndicator: document.getElementById('pageIndicator'),
+            statusDot: document.getElementById('statusDot'),
+            apiKey: document.getElementById('apiKey'),
+            chatHistory: document.getElementById('chatHistory'),
+            userInput: document.getElementById('userInput'),
+            askBtn: document.getElementById('askBtn')
+        };
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+        // --- Configuration ---
+        const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=';
+        const API_KEY_STORAGE = 'pdfai_gemini_key';
+        // Upper bound on how much PDF text we send as context. Keeps requests fast and
+        // avoids hitting free-tier rate/size limits on very large PDFs. (No RAG by design.)
+        const MAX_CONTEXT_CHARS = 30000;
+
+        let currentPdf = null;
+        let currentPage = 1;
+        let currentPdfText = "";   // text of the page currently shown (fallback context)
+        let fullPdfText = "";      // text extracted from the whole document (primary context)
+        let isProcessingRequest = false;
+
+        function toggleTheme() {
+            const isDark = document.documentElement.classList.toggle('dark');
+            elements.sunIcon.classList.toggle('hidden', isDark);
+            elements.moonIcon.classList.toggle('hidden', !isDark);
+        }
+
+        // --- API key persistence (manual entry preserved; key is never hardcoded) ---
+        function loadSavedApiKey() {
+            try {
+                const saved = localStorage.getItem(API_KEY_STORAGE);
+                if (saved) elements.apiKey.value = saved;
+            } catch (e) {
+                // localStorage may be unavailable (private mode / sandbox); ignore.
+            }
+        }
+
+        elements.apiKey.addEventListener('input', () => {
+            try {
+                const value = elements.apiKey.value.trim();
+                if (value) localStorage.setItem(API_KEY_STORAGE, value);
+                else localStorage.removeItem(API_KEY_STORAGE);
+            } catch (e) {
+                // Ignore storage errors; the key still works for the current session.
+            }
+        });
+
+        // --- Status indicator (red = disconnected, green = connected; tooltip kept in sync) ---
+        function setConnectionStatus(isConnected) {
+            elements.statusDot.classList.remove('bg-red-500', 'bg-green-500');
+            elements.statusDot.classList.add(isConnected ? 'bg-green-500' : 'bg-red-500');
+            elements.statusDot.title = isConnected ? 'Connected' : 'Disconnected';
+        }
+
+        // --- Uploads ---
+        function handleMultipleUpload(e) {
+            const files = Array.from(e.target.files || []);
+            if (files.length === 0) return; // dialog cancelled; keep the existing list
+
+            elements.fileList.innerHTML = ''; // replace the previous batch (prevents duplicate buttons)
+            files.forEach((file) => {
+                const btn = document.createElement('button');
+                btn.className = "w-full text-left text-sm p-3 bg-white dark:bg-gray-800 rounded-xl shadow-sm hover:border-blue-500 border border-transparent transition-all";
+                btn.textContent = file.name;
+                btn.onclick = () => loadPDF(file);
+                elements.fileList.appendChild(btn);
+            });
+
+            e.target.value = ''; // reset so selecting the same file again still fires onchange
+        }
+
+        async function loadPDF(file) {
+            const reader = new FileReader();
+            reader.onerror = function() {
+                appendMessage('Error', 'Could not read the selected file.');
+            };
+            reader.onload = async function() {
+                try {
+                    const typedArray = new Uint8Array(this.result);
+                    const pdf = await pdfjsLib.getDocument(typedArray).promise;
+                    currentPdf = pdf;
+                    currentPage = 1;
+                    currentPdfText = "";
+                    fullPdfText = "";
+                    await renderPage();
+                    // Extract the whole document's text once, in the background, so the
+                    // assistant can answer questions beyond just the current page.
+                    extractFullPdfText(pdf)
+                        .then((text) => { if (currentPdf === pdf) fullPdfText = text; })
+                        .catch(() => { /* keep current-page text as the fallback */ });
+                } catch (error) {
+                    appendMessage('Error', 'Failed to load PDF. It may be corrupted or password-protected.');
+                }
+            };
+            reader.readAsArrayBuffer(file);
+        }
+
+        async function extractFullPdfText(pdf) {
+            let combined = "";
+            for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+                const page = await pdf.getPage(pageNum);
+                const textContent = await page.getTextContent();
+                // Same join used per-page originally — preserves Arabic / RTL strings as-is.
+                combined += textContent.items.map((s) => s.str).join(" ") + "\n\n";
+                if (combined.length > MAX_CONTEXT_CHARS) break; // stop early for very large PDFs
+            }
+            return combined;
+        }
+
+        async function renderPage() {
+            if (!currentPdf) return;
+            try {
+                const page = await currentPdf.getPage(currentPage);
+                const viewport = page.getViewport({ scale: 1.5 });
+                const canvas = document.createElement('canvas');
+                canvas.height = viewport.height;
+                canvas.width = viewport.width;
+                await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+                elements.pdfViewer.innerHTML = '';
+                elements.pdfViewer.appendChild(canvas);
+                elements.pageIndicator.innerText = `Page ${currentPage} / ${currentPdf.numPages}`;
+                // Text extraction is separate so a text failure never reports as a render failure.
+                try {
+                    const textContent = await page.getTextContent();
+                    currentPdfText = textContent.items.map((s) => s.str).join(" ");
+                } catch (textError) {
+                    currentPdfText = "";
+                }
+            } catch (error) {
+                appendMessage('Error', 'Failed to render PDF page.');
+            }
+        }
+
+        function changePage(dir) {
+            if (currentPdf) {
+                currentPage = Math.max(1, Math.min(currentPdf.numPages, currentPage + dir));
+                renderPage();
+            }
+        }
+
+        elements.userInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        function appendMessage(sender, text) {
+            const div = document.createElement('div');
+            div.className = "p-3 rounded-lg text-sm chat-bubble ";
+            if (sender === 'You') {
+                div.className += "bg-blue-100 dark:bg-blue-900 font-medium";
+                div.textContent = `👤 You:\n${text}`;
+            } else if (sender === 'Error') {
+                div.className += "bg-red-100 dark:bg-red-900 font-bold text-red-600";
+                div.textContent = `❌ Error:\n${text}`;
+            } else {
+                div.className += "bg-gray-200 dark:bg-gray-700";
+                div.textContent = `🤖 AI:\n${text}`;
+            }
+            elements.chatHistory.appendChild(div);
+            elements.chatHistory.scrollTop = elements.chatHistory.scrollHeight;
+        }
+
+        function toggleLoadingState(isLoading) {
+            isProcessingRequest = isLoading;
+            elements.askBtn.disabled = isLoading;
+            elements.askBtn.innerText = isLoading ? "Thinking..." : "Ask AI";
+            if (isLoading) document.body.classList.add('cursor-wait');
+            else document.body.classList.remove('cursor-wait');
+        }
+
+        // Safely pull the answer text out of a Gemini response.
+        // Returns { ok: true, text } or { ok: false, message } and never throws,
+        // so a missing/blocked/empty response can never crash the app.
+        function extractGeminiText(data) {
+            if (data && data.promptFeedback && data.promptFeedback.blockReason) {
+                return { ok: false, message: `Your request was blocked by Gemini (${data.promptFeedback.blockReason}). Try rephrasing your question.` };
+            }
+
+            const candidates = data && data.candidates;
+            if (!Array.isArray(candidates) || candidates.length === 0) {
+                return { ok: false, message: "Gemini returned no response. Please try again or rephrase your question." };
+            }
+
+            const candidate = candidates[0] || {};
+            const parts = candidate.content && candidate.content.parts;
+            let text = "";
+            if (Array.isArray(parts)) {
+                text = parts.map((p) => (p && typeof p.text === 'string') ? p.text : "").join("").trim();
+            }
+            if (text) return { ok: true, text };
+
+            switch (candidate.finishReason) {
+                case 'SAFETY':
+                    return { ok: false, message: "The response was blocked by Gemini's safety filters. Try rephrasing your question." };
+                case 'RECITATION':
+                    return { ok: false, message: "The response was blocked to avoid reciting protected content. Try rephrasing your question." };
+                case 'MAX_TOKENS':
+                    return { ok: false, message: "The response was cut off before any text was returned. Try a shorter or more specific question." };
+                default:
+                    return { ok: false, message: "Gemini returned an empty response. Please try again or rephrase your question." };
+            }
+        }
+
+        async function sendMessage() {
+            if (isProcessingRequest) return;
+
+            const inputVal = elements.userInput.value.trim();
+            const apiKeyVal = elements.apiKey.value.trim();
+            if (!apiKeyVal) {
+                appendMessage('Error', "Please enter a valid Gemini API key.");
+                return;
+            }
+            if (!inputVal) return;
+
+            // Prefer the whole-document text; fall back to the current page if it isn't ready.
+            const context = (fullPdfText || currentPdfText || "").trim().substring(0, MAX_CONTEXT_CHARS);
+            const prompt = context
+                ? `Context from the PDF document:\n${context}\n\nQuestion: ${inputVal}`
+                : `Question: ${inputVal}`;
+
+            appendMessage('You', inputVal);
+            elements.userInput.value = '';
+            toggleLoadingState(true);
+
+            try {
+                // Using the latest stable Gemini 2.5 Flash model
+                let response;
+                try {
+                    response = await fetch(GEMINI_ENDPOINT + encodeURIComponent(apiKeyVal), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                    });
+                } catch (networkError) {
+                    throw new Error("Network error: could not reach the Gemini API. Please check your internet connection.");
+                }
+
+                // Parse defensively — error pages or proxies may not return valid JSON.
+                let data = null;
+                try {
+                    data = await response.json();
+                } catch (parseError) {
+                    data = null;
+                }
+
+                if (!response.ok) {
+                    const serverMessage = data && data.error && data.error.message;
+                    let message = serverMessage || `API error (HTTP ${response.status}).`;
+                    if (response.status === 429 && !serverMessage) {
+                        message = "Rate limit reached. Please wait a moment and try again.";
+                    }
+                    throw new Error(message);
+                }
+
+                if (!data) {
+                    throw new Error("Received an unexpected response from the API. Please try again.");
+                }
+
+                // A valid HTTP response means the key and connection are working.
+                setConnectionStatus(true);
+
+                const result = extractGeminiText(data);
+                if (result.ok) {
+                    appendMessage('AI', result.text);
+                } else {
+                    appendMessage('Error', result.message);
+                }
+            } catch (error) {
+                appendMessage('Error', error.message || "Something went wrong. Please try again.");
+                setConnectionStatus(false);
+            } finally {
+                toggleLoadingState(false);
+            }
+        }
+
+        // --- Startup ---
+        loadSavedApiKey();
+    </script>
+</body>
+</html>
